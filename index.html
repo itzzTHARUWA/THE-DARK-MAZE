@@ -1,0 +1,456 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>THE DARK MAZE - Horror Survival</title>
+    <style>
+        * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; }
+        body {
+            background-color: #000;
+            color: #d00;
+            font-family: 'Courier New', Courier, monospace;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            height: 100vh;
+            overflow: hidden;
+        }
+        #hud {
+            width: 100%;
+            max-width: 400px;
+            display: flex;
+            justify-content: space-between;
+            padding: 12px 20px;
+            font-size: 16px;
+            font-weight: bold;
+            color: #ff2222;
+            text-shadow: 0 0 8px #ff0000;
+        }
+        #game-box {
+            position: relative;
+            width: 100%;
+            max-width: 400px;
+            height: 75vh;
+            border: 2px solid #330000;
+            box-shadow: 0 0 30px rgba(255, 0, 0, 0.15);
+            background: #050505;
+            overflow: hidden;
+        }
+        canvas {
+            display: block;
+            width: 100%;
+            height: 100%;
+        }
+        #overlay {
+            position: absolute;
+            top: 0; left: 0; width: 100%; height: 100%;
+            background: rgba(0, 0, 0, 0.92);
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            text-align: center;
+            padding: 25px;
+            z-index: 10;
+        }
+        h1 {
+            font-size: 32px;
+            color: #ff1a1a;
+            text-shadow: 0 0 15px #ff0000;
+            margin-bottom: 12px;
+            letter-spacing: 3px;
+        }
+        p {
+            color: #999;
+            font-size: 14px;
+            line-height: 1.5;
+            margin-bottom: 25px;
+        }
+        .warn {
+            color: #ffaa00;
+            font-size: 12px;
+            margin-bottom: 20px;
+        }
+        button {
+            background: #990000;
+            color: #fff;
+            border: 1px solid #ff3333;
+            padding: 14px 32px;
+            font-size: 16px;
+            font-family: inherit;
+            font-weight: bold;
+            letter-spacing: 2px;
+            cursor: pointer;
+            box-shadow: 0 0 15px rgba(255, 0, 0, 0.4);
+        }
+        button:active { transform: scale(0.95); }
+        #jumpscare {
+            position: absolute;
+            top: 0; left: 0; width: 100%; height: 100%;
+            background: #000;
+            display: none;
+            align-items: center;
+            justify-content: center;
+            z-index: 20;
+            animation: shake 0.1s infinite;
+        }
+        @keyframes shake {
+            0% { transform: translate(4px, 4px); }
+            50% { transform: translate(-4px, -4px); }
+            100% { transform: translate(4px, -4px); }
+        }
+        .scare-face {
+            font-size: 110px;
+            filter: drop-shadow(0 0 25px red);
+        }
+    </style>
+</head>
+<body>
+
+    <div id="hud">
+        <span>KEYS: <span id="keysCount">0</span> / 3</span>
+        <span id="statusText">FIND THE KEYS</span>
+    </div>
+
+    <div id="game-box">
+        <canvas id="gameCanvas"></canvas>
+        
+        <div id="jumpscare">
+            <div class="scare-face">👹</div>
+        </div>
+
+        <div id="overlay">
+            <h1 id="title">THE DARK MAZE</h1>
+            <p id="subtitle">Drag your finger (or use arrows) to move your flashlight. Collect 3 Golden Keys and escape through the Green Exit before IT catches you.</p>
+            <div class="warn">🎧 Use headphones for best experience</div>
+            <button id="startBtn">ENTER THE DARK</button>
+        </div>
+    </div>
+
+    <script>
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        const overlay = document.getElementById('overlay');
+        const startBtn = document.getElementById('startBtn');
+        const keysEl = document.getElementById('keysCount');
+        const statusEl = document.getElementById('statusText');
+        const titleEl = document.getElementById('title');
+        const subEl = document.getElementById('subtitle');
+        const jumpscareEl = document.getElementById('jumpscare');
+
+        let width, height;
+        function resize() {
+            width = canvas.width = canvas.parentElement.clientWidth;
+            height = canvas.height = canvas.parentElement.clientHeight;
+        }
+        window.addEventListener('resize', resize);
+        resize();
+
+        // Horror Audio Synthesizer
+        const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        let droneOsc = null;
+
+        function startAmbientHorror() {
+            if (audioCtx.state === 'suspended') audioCtx.resume();
+            if (droneOsc) return;
+            droneOsc = audioCtx.createOscillator();
+            const gain = audioCtx.createGain();
+            droneOsc.type = 'sawtooth';
+            droneOsc.frequency.setValueAtTime(42, audioCtx.currentTime);
+            gain.gain.setValueAtTime(0.04, audioCtx.currentTime);
+            
+            // Lowpass filter for creepy rumble
+            const filter = audioCtx.createBiquadFilter();
+            filter.type = 'lowpass';
+            filter.frequency.setValueAtTime(120, audioCtx.currentTime);
+
+            droneOsc.connect(filter);
+            filter.connect(gain);
+            gain.connect(audioCtx.destination);
+            droneOsc.start();
+        }
+
+        function playEffect(type) {
+            if (audioCtx.state === 'suspended') audioCtx.resume();
+            const osc = audioCtx.createOscillator();
+            const gain = audioCtx.createGain();
+            osc.connect(gain);
+            gain.connect(audioCtx.destination);
+            const now = audioCtx.currentTime;
+
+            if (type === 'key') {
+                osc.type = 'sine';
+                osc.frequency.setValueAtTime(900, now);
+                osc.frequency.exponentialRampToValueAtTime(1400, now + 0.15);
+                gain.gain.setValueAtTime(0.1, now);
+                gain.gain.exponentialRampToValueAtTime(0.001, now + 0.15);
+                osc.start(now);
+                osc.stop(now + 0.15);
+            } else if (type === 'scream') {
+                osc.type = 'sawtooth';
+                osc.frequency.setValueAtTime(600, now);
+                osc.frequency.linearRampToValueAtTime(120, now + 0.6);
+                gain.gain.setValueAtTime(0.35, now);
+                gain.gain.exponentialRampToValueAtTime(0.001, now + 0.6);
+                osc.start(now);
+                osc.stop(now + 0.6);
+            } else if (type === 'win') {
+                osc.type = 'triangle';
+                osc.frequency.setValueAtTime(400, now);
+                osc.frequency.linearRampToValueAtTime(800, now + 0.4);
+                gain.gain.setValueAtTime(0.15, now);
+                gain.gain.exponentialRampToValueAtTime(0.001, now + 0.4);
+                osc.start(now);
+                osc.stop(now + 0.4);
+            }
+        }
+
+        let gameRunning = false;
+        let player = { x: 50, y: 50, radius: 10, speed: 3.2 };
+        let targetPos = { x: 50, y: 50 };
+        let monster = { x: 300, y: 400, radius: 14, speed: 1.55 };
+        let keysList = [];
+        let walls = [];
+        let exitDoor = { x: 0, y: 0, size: 28 };
+        let keysCollected = 0;
+        let flicker = 1;
+
+        function generateLevel() {
+            player.x = 40;
+            player.y = 40;
+            targetPos = { x: 40, y: 40 };
+
+            monster.x = width - 50;
+            monster.y = height - 50;
+            monster.speed = 1.5;
+
+            exitDoor = { x: width - 45, y: 40, size: 26 };
+            keysCollected = 0;
+            keysEl.innerText = '0';
+            statusEl.innerText = 'FIND 3 KEYS';
+            statusEl.style.color = '#ff2222';
+
+            // Create Maze Walls
+            walls = [
+                { x: width * 0.25, y: 0, w: 14, h: height * 0.6 },
+                { x: width * 0.55, y: height * 0.35, w: 14, h: height * 0.65 },
+                { x: width * 0.25, y: height * 0.75, w: width * 0.3, h: 14 },
+                { x: width * 0.72, y: height * 0.2, w: width * 0.28, h: 14 }
+            ];
+
+            // Place 3 Keys in corners
+            keysList = [
+                { x: 40, y: height - 45, collected: false },
+                { x: width * 0.42, y: height * 0.45, collected: false },
+                { x: width - 40, y: height * 0.35, collected: false }
+            ];
+        }
+
+        // Touch & Mouse movement
+        let isTouching = false;
+        function updateTarget(clientX, clientY) {
+            const rect = canvas.getBoundingClientRect();
+            targetPos.x = clientX - rect.left;
+            targetPos.y = clientY - rect.top;
+        }
+
+        canvas.addEventListener('touchstart', (e) => {
+            isTouching = true;
+            updateTarget(e.touches[0].clientX, e.touches[0].clientY);
+        });
+        canvas.addEventListener('touchmove', (e) => {
+            e.preventDefault();
+            if (isTouching) updateTarget(e.touches[0].clientX, e.touches[0].clientY);
+        }, { passive: false });
+        canvas.addEventListener('touchend', () => isTouching = false);
+
+        canvas.addEventListener('mousedown', (e) => {
+            isTouching = true;
+            updateTarget(e.clientX, e.clientY);
+        });
+        canvas.addEventListener('mousemove', (e) => {
+            if (isTouching) updateTarget(e.clientX, e.clientY);
+        });
+        canvas.addEventListener('mouseup', () => isTouching = false);
+
+        let keysPressed = {};
+        window.addEventListener('keydown', e => keysPressed[e.key] = true);
+        window.addEventListener('keyup', e => keysPressed[e.key] = false);
+
+        function checkWallCollision(nx, ny, r) {
+            if (nx < r || nx > width - r || ny < r || ny > height - r) return true;
+            for (let w of walls) {
+                if (nx + r > w.x && nx - r < w.x + w.w && ny + r > w.y && ny - r < w.y + w.h) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        function update() {
+            if (!gameRunning) return;
+
+            // Flashlight random flicker
+            flicker = Math.random() < 0.04 ? 0.65 : 1;
+
+            // Move player towards touch/mouse or keyboard
+            let vx = 0, vy = 0;
+            if (keysPressed['ArrowUp'] || keysPressed['w']) vy = -player.speed;
+            if (keysPressed['ArrowDown'] || keysPressed['s']) vy = player.speed;
+            if (keysPressed['ArrowLeft'] || keysPressed['a']) vx = -player.speed;
+            if (keysPressed['ArrowRight'] || keysPressed['d']) vx = player.speed;
+
+            if (isTouching) {
+                let dx = targetPos.x - player.x;
+                let dy = targetPos.y - player.y;
+                let dist = Math.sqrt(dx * dx + dy * dy);
+                if (dist > 4) {
+                    vx = (dx / dist) * player.speed;
+                    vy = (dy / dist) * player.speed;
+                }
+            }
+
+            if (!checkWallCollision(player.x + vx, player.y, player.radius)) player.x += vx;
+            if (!checkWallCollision(player.x, player.y + vy, player.radius)) player.y += vy;
+
+            // Monster AI (chases player slowly through shadows)
+            let mdx = player.x - monster.x;
+            let mdy = player.y - monster.y;
+            let mdist = Math.sqrt(mdx * mdx + mdy * mdy);
+
+            if (mdist > 0) {
+                monster.x += (mdx / mdist) * monster.speed;
+                monster.y += (mdy / mdist) * monster.speed;
+            }
+
+            // Monster catches player -> JUMPSCARE
+            if (mdist < player.radius + monster.radius) {
+                triggerJumpscare();
+                return;
+            }
+
+            // Check Keys
+            keysList.forEach(k => {
+                if (!k.collected) {
+                    let dist = Math.hypot(player.x - k.x, player.y - k.y);
+                    if (dist < player.radius + 14) {
+                        k.collected = true;
+                        keysCollected++;
+                        keysEl.innerText = keysCollected;
+                        playEffect('key');
+                        monster.speed += 0.22; // Monster gets faster as you collect keys!
+                        if (keysCollected === 3) {
+                            statusEl.innerText = 'ESCAPE NOW!';
+                            statusEl.style.color = '#00ff66';
+                        }
+                    }
+                }
+            });
+
+            // Check Exit
+            if (keysCollected === 3) {
+                let distExit = Math.hypot(player.x - exitDoor.x, player.y - exitDoor.y);
+                if (distExit < player.radius + 18) {
+                    gameWin();
+                }
+            }
+        }
+
+        function draw() {
+            ctx.fillStyle = '#08080a';
+            ctx.fillRect(0, 0, width, height);
+
+            // Draw Walls
+            ctx.fillStyle = '#1f1f26';
+            walls.forEach(w => ctx.fillRect(w.x, w.y, w.w, w.h));
+
+            // Draw Exit Door
+            ctx.fillStyle = keysCollected === 3 ? '#00ff66' : '#333';
+            ctx.fillRect(exitDoor.x - exitDoor.size/2, exitDoor.y - exitDoor.size/2, exitDoor.size, exitDoor.size);
+
+            // Draw Keys
+            keysList.forEach(k => {
+                if (!k.collected) {
+                    ctx.beginPath();
+                    ctx.arc(k.x, k.y, 8, 0, Math.PI * 2);
+                    ctx.fillStyle = '#ffd700';
+                    ctx.fill();
+                }
+            });
+
+            // Draw Player
+            ctx.beginPath();
+            ctx.arc(player.x, player.y, player.radius, 0, Math.PI * 2);
+            ctx.fillStyle = '#ffffff';
+            ctx.fill();
+
+            // Draw Monster (Glowing Red Eyes)
+            ctx.beginPath();
+            ctx.arc(monster.x, monster.y, monster.radius, 0, Math.PI * 2);
+            ctx.fillStyle = '#110000';
+            ctx.fill();
+            // Red Eyes
+            ctx.fillStyle = '#ff0000';
+            ctx.fillRect(monster.x - 6, monster.y - 4, 4, 4);
+            ctx.fillRect(monster.x + 2, monster.y - 4, 4, 4);
+
+            // DARKNESS & FLASHLIGHT MASK
+            let lightRadius = 115 * flicker;
+            let grad = ctx.createRadialGradient(player.x, player.y, 15, player.x, player.y, lightRadius);
+            grad.addColorStop(0, 'rgba(0, 0, 0, 0)');
+            grad.addColorStop(0.7, 'rgba(0, 0, 0, 0.85)');
+            grad.addColorStop(1, 'rgba(0, 0, 0, 0.99)');
+
+            ctx.fillStyle = grad;
+            ctx.fillRect(0, 0, width, height);
+
+            // Make Monster Eyes slightly visible in the dark
+            ctx.fillStyle = 'rgba(255, 0, 0, 0.75)';
+            ctx.fillRect(monster.x - 6, monster.y - 4, 3, 3);
+            ctx.fillRect(monster.x + 2, monster.y - 4, 3, 3);
+        }
+
+        function loop() {
+            update();
+            draw();
+            if (gameRunning) requestAnimationFrame(loop);
+        }
+
+        function startGame() {
+            startAmbientHorror();
+            generateLevel();
+            overlay.style.display = 'none';
+            jumpscareEl.style.display = 'none';
+            gameRunning = true;
+            loop();
+        }
+
+        function triggerJumpscare() {
+            gameRunning = false;
+            playEffect('scream');
+            jumpscareEl.style.display = 'flex';
+            setTimeout(() => {
+                jumpscareEl.style.display = 'none';
+                titleEl.innerText = 'YOU DIED';
+                subEl.innerText = 'The shadow caught you in the dark...';
+                startBtn.innerText = 'TRY AGAIN';
+                overlay.style.display = 'flex';
+            }, 900);
+        }
+
+        function gameWin() {
+            gameRunning = false;
+            playEffect('win');
+            titleEl.innerText = 'YOU ESCAPED!';
+            titleEl.style.color = '#00ff66';
+            subEl.innerText = 'You survived the dark maze!';
+            startBtn.innerText = 'PLAY AGAIN';
+            overlay.style.display = 'flex';
+        }
+
+        startBtn.addEventListener('click', startGame);
+    </script>
+</body>
+</html>
